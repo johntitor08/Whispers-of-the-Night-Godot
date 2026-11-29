@@ -16,12 +16,20 @@ static func SetActiveSlot(slot: int) -> void:
 	activeSlot = maxi(0, slot)
 
 static func HasSaveFileSlot(slot: int) -> bool:
-	return FileAccess.file_exists(GetSavePath(slot))
+	var p := GetSavePath(slot)
+	return FileAccess.file_exists(p) or FileAccess.file_exists(p + ".bak")
 
 static func HasSaveFile() -> bool:
-	return FileAccess.file_exists(SavePath())
+	return HasSaveFileSlot(activeSlot)
 
+## Ana kayıt yoksa ya da bozuksa bir önceki kayda (.bak) döner.
 static func _read(path: String):
+	var v = _read_one(path)
+	if v == null:
+		v = _read_one(path + ".bak")
+	return v
+
+static func _read_one(path: String):
 	if not FileAccess.file_exists(path):
 		return null
 	var f := FileAccess.open(path, FileAccess.READ)
@@ -35,8 +43,9 @@ static func PeekSlot(slot: int):
 
 static func DeleteSaveSlot(slot: int) -> void:
 	var p := GetSavePath(slot)
-	if FileAccess.file_exists(p):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+	for path in [p, p + ".bak", p + ".tmp"]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 static func DeleteSave() -> void:
 	DeleteSaveSlot(activeSlot)
@@ -135,9 +144,28 @@ static func SaveGame(isManual := false) -> void:
 		for s in PlayerStats.Instance.stats:
 			data.statTypes.append(s.type)
 			data.statValues.append(s.currentValue)
-	var f := FileAccess.open(SavePath(), FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(data, "\t"))
+	if not _write_atomic(SavePath(), JSON.stringify(data, "\t")):
+		push_warning("Kayıt yazılamadı: %s" % SavePath())
+
+## Önce .tmp'ye yazar, sonra yerine taşır; yazma yarıda kalırsa eski kayıt bozulmaz.
+## Bir önceki kayıt .bak olarak tutulur (_read ana dosya okunamazsa ona döner).
+static func _write_atomic(path: String, text: String) -> bool:
+	var tmp := path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return false
+	var ok := f.store_string(text)
+	f.close()
+	if not ok:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+		return false
+	var g_path := ProjectSettings.globalize_path(path)
+	var g_bak := g_path + ".bak"
+	if FileAccess.file_exists(path):
+		if FileAccess.file_exists(path + ".bak"):
+			DirAccess.remove_absolute(g_bak)
+		DirAccess.rename_absolute(g_path, g_bak)
+	return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), g_path) == OK
 
 static func LoadGame() -> void:
 	if not HasSaveFile():
